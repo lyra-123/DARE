@@ -2,6 +2,7 @@ import os
 import pickle
 import numpy as np
 import torch
+import env_fix
 from network import ImitationNet
 
 S_INFO=4
@@ -9,9 +10,14 @@ S_LEN=8
 C=64
 SWITCH_K=3
 
+FRAMES={
+    0:[12,16,25,37,50],
+    1:[10,13,20,30,40]
+}
+
 dtype=torch.cuda.FloatTensor if torch.cuda.is_available() else torch.FloatTensor
 
-TREE_PATH="decision_tree/model_data/tree_cluster.pkl"
+TREE_PATH="decision_tree/model_data/2/tree_cluster.pkl"
 MODEL_DIR="encoding_policy/model_data"
 
 def load_tree(tree_path):
@@ -93,12 +99,7 @@ class OnlineSwitcher:
             raise RuntimeError("尚未确定当前 cluster")
         return self.models[self.active_cluster]
 
-def online_evaluation(tree,models,net_env,merged_deg_map,video_encoding_time,switch_k=SWITCH_K):
-    switcher=OnlineSwitcher(tree,models,switch_k)
-    state=torch.zeros((S_INFO,S_LEN))
-    p1_state=torch.zeros((C,S_LEN+1))
-    diff_state=torch.zeros((C,S_LEN+1))
-
+def online_evaluation(switcher,net_env,merged_deg_map,video_encoding_time,state,p1_state,diff_state):
     while True:
         key=(net_env.seq_id,net_env.video_chunk_counter)
         if key not in merged_deg_map:
@@ -140,14 +141,80 @@ def online_evaluation(tree,models,net_env,merged_deg_map,video_encoding_time,swi
         state[3,-1]=r
 
         active_cluster,predicted_cluster,switched=switcher.update(deg_feat)
-
         if switched:
             state.zero_()
             p1_state.zero_()
             diff_state.zero_()
 
         if end_of_video:
-            return np.mean(net_env.F1),np.mean(net_env.lag)
+            return np.mean(net_env.F1),np.mean(net_env.lag),state,p1_state,diff_state
+
+def continuous_evaluation(tree,models,cooked_bw,val_all_chunks,merged_data_map,merged_deg_map,all_datasets_times,start=2,switch_k=SWITCH_K):
+    SEQ_TOTAL=len(val_all_chunks)
+    dataset_map=[4,7,10]
+
+    if SEQ_TOTAL==0:
+        raise ValueError("No evaluation sequences available")
+
+    switcher=OnlineSwitcher(tree,models,switch_k)
+
+    state=torch.zeros((S_INFO,S_LEN))
+    p1_state=torch.zeros((C,S_LEN+1))
+    diff_state=torch.zeros((C,S_LEN+1))
+
+    net_env=env_fix.Environment(
+        cooked_bw=cooked_bw,
+        seq_chunk_data=merged_data_map,
+        seq_chunks=val_all_chunks[0],
+        start=start,
+        seq_id=0
+    )
+
+    f1_sum=0
+    lag_sum=0
+    valid_count=0
+
+    for seq_id in range(SEQ_TOTAL):
+        current_video_id=int(np.searchsorted(dataset_map,seq_id,side='right'))
+
+        if current_video_id in (0,3):
+            net_env.FRAME=FRAMES[0]
+        else:
+            net_env.FRAME=FRAMES[1]
+
+        video_encoding_time=all_datasets_times[current_video_id]
+
+        net_env.SEQ_CHUNKS=val_all_chunks[seq_id]
+        net_env.seq_id=seq_id
+        net_env.video_chunk_counter=0
+
+        if net_env.SEQ_CHUNKS<=0:
+            raise ValueError(f"SEQ {seq_id} has no chunks")
+
+        net_env.F1=[]
+        net_env.lag=[]
+        net_env.lag_1=[]
+        net_env.lag_2=[]
+        net_env.lag_3=[]
+        net_env.lag_4=[]
+        net_env.lag_5=[]
+        net_env.bw_use=[]
+
+        f1,lag,state,p1_state,diff_state=online_evaluation(
+            switcher,net_env,merged_deg_map,video_encoding_time,
+            state,p1_state,diff_state
+        )
+
+        f1_sum+=f1
+        lag_sum+=lag
+        valid_count+=1
+
+        print(f"SEQ: {seq_id}, F1: {f1:.6f}, Latency: {lag:.6f}")
+
+    f1_avg=f1_sum/valid_count
+    lag_avg=lag_sum/valid_count
+
+    return f1_avg,lag_avg
 
 def load_online_system(tree_path=TREE_PATH,model_dir=MODEL_DIR):
     tree,n_clusters=load_tree(tree_path)
