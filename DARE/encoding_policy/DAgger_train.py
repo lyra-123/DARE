@@ -8,12 +8,8 @@ from utils import load_one_trace, get_seq_chunks_list_by_h5, load_trace, load_h5
 import env
 import pandas as pd
 import logging
-from decision_models.imitation_net import ImitationNet
+from network import ImitationNet
 from Expert import ExpertDP
-
-SKIP = [1.0, 0.75, 0.5, 0.3333, 0.2]
-QP = [1, 1.2174, 1.4348, 1.6522, 1.8696]
-RE = [1, 0.64, 0.36, 0.25, 0.16]
 
 RANDOM_SEED = 28
 LEARNING_RATE = 1e-3
@@ -48,13 +44,16 @@ deg_files = ['/home/dell/lyra/Can/deg_feats/DETRAC_layer1.h5',
              '/home/dell/lyra/Can/deg_feats/LMOT_layer1.h5',
              '/home/dell/lyra/Can/deg_feats/D²-City_layer1.h5']
 
+CLUSTER_FILE='../decision_tree/results/labels_to_cluster/2/session_cluster_labels.csv'
+
 FRAMES = {
-    0: [50, 25, 16, 10],
-    1: [40, 20, 13, 8]
+    0: [12, 16, 25, 37, 50],
+    1: [10, 13, 20, 30, 40]
 }
 
+CLUSTER_ID = 0
 OUTPUT_DIR = "Results/IL"
-NAME = "IL"
+NAME = f"IL_{CLUSTER_ID}"
 
 def train_IL():
     if not os.path.exists(LOG_FILE):
@@ -86,6 +85,8 @@ def train_IL():
         train_all_chunks = []
         train_config_list = []
         val_config_list = []
+        cluster_labels=pd.read_csv(CLUSTER_FILE)
+        cluster_seq_ids={}
 
         for idx, h5_path in enumerate(h5_files):
             dataset_name = os.path.basename(h5_path).replace('_desc.h5', '')
@@ -111,6 +112,13 @@ def train_IL():
 
                 SEQ_TOTAL += train_num
                 start_idx = max_seq - sum_seq
+                dataset_labels=cluster_labels[cluster_labels['dataset']==dataset_name]
+                for row in dataset_labels.itertuples():
+                    seq=int(row.seq)
+                    cluster_id=int(row.cluster_id)
+                    if start_idx<=seq<start_idx+train_num:
+                        seq_id=seq-start_idx+seq_train_start
+                        cluster_seq_ids.setdefault(cluster_id,[]).append(seq_id)
 
                 val_chunks = seq_chunks_list[start_idx + train_num:max_seq]
                 train_chunks = seq_chunks_list[start_idx:start_idx + train_num]
@@ -143,6 +151,7 @@ def train_IL():
 
             except Exception as e:
                 print(f"读取 {dataset_name} 时出错: {e}")
+                raise
 
         all_datasets_times = []
         for file in encoding_files:
@@ -154,15 +163,21 @@ def train_IL():
 
         memory = ReplayMemory(70)
         expert = ExpertDP()
+        rng = np.random.default_rng(RANDOM_SEED)
 
         while True:
             model_IL.eval()
-            net_env = env.Environment(ALL_BW[0], merged_data_map_train)
-            current_video_id = 0
+            trace_idx = rng.integers(len(ALL_BW))
+            net_env = env.Environment(ALL_BW[trace_idx],merged_data_map_train)
 
-            for seq_id in range(SEQ_TOTAL):
-                if current_video_id < 3 and seq_id == dataset_map[current_video_id]:
-                    current_video_id += 1
+            state = torch.zeros((S_INFO,S_LEN))
+            p1_state = torch.zeros((C,S_LEN+1))
+            diff_state = torch.zeros((C,S_LEN+1))
+
+            for seq_id in cluster_seq_ids[CLUSTER_ID]:
+                current_video_id=int(np.searchsorted(dataset_map,seq_id,side='right'))
+                # if current_video_id < 3 and seq_id == dataset_map[current_video_id]:
+                #     current_video_id += 1
 
                 if current_video_id == 0 or current_video_id == 3:
                     net_env.FRAME = FRAMES[0]
@@ -181,15 +196,6 @@ def train_IL():
                 exp_actions = []
                 seq_ids = []
                 chunk_ids = []
-
-                state = np.zeros((S_INFO, S_LEN))
-                state = torch.from_numpy(state)
-
-                p1_state = np.zeros((C, S_LEN + 1))
-                p1_state = torch.from_numpy(p1_state)
-
-                diff_state = np.zeros((C, S_LEN + 1))
-                diff_state = torch.from_numpy(diff_state)
 
                 end_of_video = False
 
@@ -290,10 +296,12 @@ def train_IL():
             logging.info(f"Epoch: {epoch}, Loss: {loss.item():.6f}")
 
             if epoch % 10 == 0:
-                model_path = f'{OUTPUT_DIR}/IL_{epoch}.pth'
+                model_path = f'{OUTPUT_DIR}/{NAME}_{epoch}.pth'
                 torch.save(model_IL.state_dict(), model_path)
 
-            if epoch > 200:
+            if epoch >= 200:
+                model_path = f'{OUTPUT_DIR}/{CLUSTER_ID}.model'
+                torch.save(model_IL.state_dict(),model_path)
                 break
 
 if __name__ == '__main__':
