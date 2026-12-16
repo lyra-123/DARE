@@ -157,8 +157,8 @@ def train_IL():
         for file in encoding_files:
             df = pd.read_csv(file)
             time_values = df.iloc[:, 3].tolist()
-            if len(time_values) != 125:
-                print(f"⚠️ 警告：文件 {file} 中的时间数为 {len(time_values)}，不是125！")
+            if len(time_values) != A_DIM:
+                raise ValueError(f"{file}: expected {A_DIM} encoding configurations, got {len(time_values)}")
             all_datasets_times.append(time_values)
 
         memory = ReplayMemory(70)
@@ -262,38 +262,43 @@ def train_IL():
             model_IL.train()
             optimizer_IL.zero_grad()
 
-            videos = memory.sample_videos_by_chunk_budget(batch_size)
-            video_losses = []
+            videos = memory.memory
+            total_chunks = sum(video['exp_actions'].size(0) for video in videos)
+            if total_chunks == 0:
+                raise ValueError("No training chunks available")
+
+            total_loss = 0.0
 
             for video in videos:
-                states = video['states'].type(dtype)
-                p1_states = video['p1_states'].type(dtype)
-                diff_states = video['diff_states'].type(dtype)
-                exp_actions = video['exp_actions'].long().to(states.device)
+                num_chunks = video['exp_actions'].size(0)
+                for i in range(0,num_chunks,batch_size):
+                    states = video['states'][i:i+batch_size].type(dtype)
+                    p1_states = video['p1_states'][i:i+batch_size].type(dtype)
+                    diff_states = video['diff_states'][i:i+batch_size].type(dtype)
+                    exp_actions = video['exp_actions'][i:i+batch_size].long().to(states.device)
 
-                exp_qp = exp_actions // 25
-                remainder = exp_actions % 25
-                exp_s = remainder // 5
-                exp_r = remainder % 5
+                    exp_qp = exp_actions // 25
+                    remainder = exp_actions % 25
+                    exp_s = remainder // 5
+                    exp_r = remainder % 5
 
-                qp_logits, s_logits, r_logits = model_IL(states, p1_states, diff_states)
+                    qp_logits,s_logits,r_logits = model_IL(states,p1_states,diff_states)
 
-                loss_qp = criterion(qp_logits, exp_qp)
-                loss_s = criterion(s_logits, exp_s)
-                loss_r = criterion(r_logits, exp_r)
-                loss = (loss_qp + loss_s + loss_r) / 3
+                    loss_qp = criterion(qp_logits,exp_qp)
+                    loss_s = criterion(s_logits,exp_s)
+                    loss_r = criterion(r_logits,exp_r)
+                    loss = (loss_qp+loss_s+loss_r)/3
 
-                video_losses.append(loss)
+                    loss = loss*exp_actions.size(0)/total_chunks
+                    loss.backward()
+                    total_loss += loss.item()
 
-            loss = torch.stack(video_losses).mean()
-            loss.backward()
             optimizer_IL.step()
-
             epoch += 1
             memory.clear()
 
-            print(f"Epoch: {epoch}, Loss: {loss.item():.6f}")
-            logging.info(f"Epoch: {epoch}, Loss: {loss.item():.6f}")
+            print(f"Epoch: {epoch}, Loss: {total_loss:.6f}")
+            logging.info(f"Epoch: {epoch}, Loss: {total_loss:.6f}")
 
             if epoch % 10 == 0:
                 model_path = f'{OUTPUT_DIR}/{NAME}_{epoch}.pth'
