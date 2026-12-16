@@ -4,7 +4,7 @@ import numpy as np
 import torch
 import torch.optim as optim
 from replay_memory import ReplayMemory
-from utils import load_one_trace, get_seq_chunks_list_by_h5, load_trace, load_h5_file, get_chunk_data_map, get_sorted_config_list, load_deg_h5_as_chunk_map
+from utils import load_one_trace, get_seq_chunks_list_by_h5, load_trace, load_h5_file, get_chunk_data_map, load_deg_h5_as_chunk_map
 import env
 import pandas as pd
 import logging
@@ -83,8 +83,6 @@ def train_IL():
         seq_val_start = 0
         val_all_chunks = []
         train_all_chunks = []
-        train_config_list = []
-        val_config_list = []
         cluster_labels=pd.read_csv(CLUSTER_FILE)
         cluster_seq_ids={}
 
@@ -124,10 +122,6 @@ def train_IL():
                 train_chunks = seq_chunks_list[start_idx:start_idx + train_num]
                 val_all_chunks.extend(val_chunks)
                 train_all_chunks.extend(train_chunks)
-
-                all_config_list = get_sorted_config_list(h5_path, seq_min=start_idx, seq_max=max_seq - 1)
-                train_config_list.extend(all_config_list[:train_num])
-                val_config_list.extend(all_config_list[train_num:])
 
                 tmp_df = load_h5_file(h5_path, seq_min=start_idx, seq_max=max_seq - 1)
 
@@ -188,7 +182,7 @@ def train_IL():
                 net_env.SEQ_CHUNKS = train_all_chunks[seq_id]
                 net_env.SEQ_ID = seq_id
                 net_env.video_chunk_counter = 0
-                seq_config = train_config_list[seq_id]
+                expert_actions, _ = expert.solve_seq(net_env)
 
                 states = []
                 p1_states = []
@@ -219,6 +213,8 @@ def train_IL():
                     p1_states.append(p1_state.unsqueeze(0))
                     diff_states.append(diff_state.unsqueeze(0))
 
+                    chunk_id = net_env.video_chunk_counter
+
                     with torch.no_grad():
                         qp_logits, s_logits, r_logits = model_IL(state.unsqueeze(0).type(dtype), p1_state.unsqueeze(0).type(dtype), diff_state.unsqueeze(0).type(dtype))
 
@@ -232,7 +228,7 @@ def train_IL():
 
                     knob = qp * 25 + s * 5 + r
 
-                    expert_action, _ = expert.solve(net_env, seq_config[net_env.video_chunk_counter], video_encoding_time)
+                    expert_action = int(expert_actions[chunk_id])
 
                     exp_actions.append(torch.tensor([expert_action]))
                     seq_ids.append(torch.tensor([net_env.SEQ_ID]))
