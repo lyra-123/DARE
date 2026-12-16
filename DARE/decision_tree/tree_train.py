@@ -34,7 +34,7 @@ def load_sensitivity(csv_dict,dataset_names):
         required={"seq","s_qp","s_skip","s_re"}
         missing=required-set(df.columns)
         if missing:
-            raise ValueError(f"{ds_name}: sensitivity CSV 缺少列 {missing}")
+            raise ValueError(f"{ds_name}: sensitivity CSV don‘t have col {missing}")
         ds_sensitivity={}
         for _,row in df.iterrows():
             seq=int(row["seq"])
@@ -52,7 +52,7 @@ def load_features(feature_h5_dict,dataset_names):
                 feats=f[vid]["features"][:]
                 for chunk_idx,feat in enumerate(feats):
                     if feat.ndim!=1 or feat.shape[0]!=128:
-                        raise ValueError(f"{ds_name} video={vid} chunk={chunk_idx}: 无法识别特征形状 {feat.shape}")
+                        raise ValueError(f"{ds_name} video={vid} chunk={chunk_idx}: cannot identify the shape {feat.shape}")
                     p1_vec=np.asarray(feat[:64],dtype=np.float32)
                     diff_vec=np.asarray(feat[64:],dtype=np.float32)
                     ds_feats[(int(vid),int(chunk_idx))]=(p1_vec,diff_vec)
@@ -70,7 +70,7 @@ def build_session_samples(sensitivity_dict,feat_dict,dataset_names):
             groups[int(video_id)].append((int(chunk_idx),p1_vec,diff_vec))
         train_ids=sorted(groups.keys())[:TRAIN_NUM[ds_name]]
         if len(train_ids)!=TRAIN_NUM[ds_name]:
-            raise ValueError(f"{ds_name}: numbers adequate")
+            raise ValueError(f"{ds_name}: insufficient training sessions")
         for video_id in train_ids:
             if video_id not in sensitivity_dict[ds_name]:
                 raise ValueError(f"{ds_name}: SEQ {video_id} no data")
