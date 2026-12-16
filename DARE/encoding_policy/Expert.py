@@ -1,154 +1,151 @@
-import pandas as pd
 import math
+import numpy as np
 
-# time_file = '/home/dell/lyra/CASVA/coding_time/coding_time_DETRAC.csv'
-# RTT = 0.08  # 80ms
-#
-# def wait_t(buffer):
-#     if buffer:
-#         t = 0
-#         for item in buffer:
-#             t += item[1] * INFER_T
-#         return t
-#     else:
-#         return 0
-#
-#
-# class ExpertDP:
-#     def __init__(self):
-#         self.encode_time = pd.read_csv(time_file)['mean_time'].tolist()
-#
-#     def solve(self, net_env, chunk_config, video_encoding_time):
-#         cfg_id = 0
-#         video_chunk_size, video_chunk_acc, video_chunk_bit = net_env.seq_chunk_data[(net_env.SEQ_ID, net_env.video_chunk_counter, cfg_id)]
-#         for cfg_id in chunk_config:
-#             # qp, s, r = config
-#             # cfg_id = qp * 20 + s * 5 + r
-#             et = video_encoding_time[cfg_id]
-#             video_chunk_size, video_chunk_acc, video_chunk_bit = net_env.seq_chunk_data[
-#                 (net_env.SEQ_ID, net_env.video_chunk_counter, cfg_id)]
-#             lag = self.cal_latency(net_env, video_chunk_size, et)
-#             if lag <= 2:
-#                 break
-#         f = video_chunk_acc
-#         return cfg_id, f
-#
-#     def cal_latency(self, net_env, video_chunk_size, encode_t):
-#         # encode_t = self.encode_time[qp * 16 + s * 4 + r]
-#         # encode_t = self.encode_time[qp * 20 + s * 5 + r]
-#         # video_chunk_size = net_env.df.loc[(net_env.SEQ_ID, net_env.video_chunk_counter, qp, s, r), 'Size']
-#
-#         end = net_env.start + encode_t
-#
-#         # 模拟传输，cooked_bw是以秒为单位记录的
-#         while True:
-#             if math.ceil(end) == end:
-#                 if end + 1 >= len(net_env.cooked_bw):
-#                     real_bw = net_env.cooked_bw[int(end + 1) % len(net_env.cooked_bw)]
-#                 else:
-#                     real_bw = net_env.cooked_bw[int(end + 1)]
-#                 duration = 1
-#
-#             else:
-#                 if math.ceil(end) >= len(net_env.cooked_bw):
-#                     real_bw = net_env.cooked_bw[math.ceil(end) % len(net_env.cooked_bw)]
-#                 else:
-#                     real_bw = net_env.cooked_bw[math.ceil(end)]
-#                 duration = math.ceil(end) - end
-#
-#             if video_chunk_size - real_bw * 1000 * duration >= 0:
-#                 video_chunk_size = video_chunk_size - real_bw * 1000 * duration
-#                 end += duration
-#             else:
-#                 end += video_chunk_size / (real_bw * 1000)
-#                 video_chunk_size = 0
-#             if video_chunk_size == 0:
-#                 lag = end - encode_t - net_env.start + RTT
-#                 # latency = end + RTT - net_env.video_start_shoot - Length
-#                 break
-#
-#         # # 模拟了一个服务器buffer
-#         # l_e = net_env.last_end
-#         # server_buff = net_env.server_bu
-#         # while server_buff:
-#         #     if max(l_e, server_buff[0][0]) + server_buff[0][1] * INFER_T <= end:
-#         #         l_e = max(l_e, server_buff[0][0]) + server_buff[0][1] * INFER_T
-#         #         server_buff.pop(0)
-#         #     else:
-#         #         break
-#         #
-#         # # 这里的latency计算的是总延迟，即从拍摄完成到服务器分析结束
-#         # # 在线过程中，输入的upload delay不包含服务器处理时间
-#         # latency += wait_t(server_buff) + FRAME[s] * INFER_T
-#
-#         return lag
+A_DIM = 125
+Length = 2
 
 class ExpertDP:
-    def __init__(self):
-        self.encode_time = pd.read_csv(time_file)['mean_time'].tolist()
+    def get_capacity(self,net_env):
+        start = net_env.start
+        end = start + Length * net_env.SEQ_CHUNKS
+        capacity = 0.0
 
-    def solve(self, net_env, chunk_config, video_encoding_time):
-        cfg_id = 0
-        video_chunk_size, video_chunk_acc, video_chunk_bit = net_env.seq_chunk_data[(net_env.SEQ_ID, net_env.video_chunk_counter, cfg_id)]
-        for cfg_id in chunk_config:
-            # qp, s, r = config
-            # cfg_id = qp * 20 + s * 5 + r
-            et = video_encoding_time[cfg_id]
-            video_chunk_size, video_chunk_acc, video_chunk_bit = net_env.seq_chunk_data[
-                (net_env.SEQ_ID, net_env.video_chunk_counter, cfg_id)]
-            lag = self.cal_latency(net_env, video_chunk_size, et)
-            if lag <= 1.5:
-                break
-        f = video_chunk_acc
-        return cfg_id, f
+        for t in range(math.floor(start),math.ceil(end)):
+            duration = min(end,t+1)-max(start,t)
+            real_bw = net_env.cooked_bw[(t+1)%len(net_env.cooked_bw)]
+            if not np.isfinite(real_bw) or real_bw < 0:
+                raise ValueError("Invalid throughput sample")
+            capacity += real_bw * duration
 
-    def cal_latency(self, net_env, video_chunk_size, encode_t):
-        # encode_t = self.encode_time[qp * 16 + s * 4 + r]
-        # encode_t = self.encode_time[qp * 20 + s * 5 + r]
-        # video_chunk_size = net_env.df.loc[(net_env.SEQ_ID, net_env.video_chunk_counter, qp, s, r), 'Size']
+        return int(capacity*1000)
 
-        end = net_env.start + encode_t
+    def prepare(self,net_env):
+        self.seq_id = net_env.SEQ_ID
+        self.K = int(net_env.SEQ_CHUNKS)
 
-        # 模拟传输，cooked_bw是以秒为单位记录的
-        while True:
-            if math.ceil(end) == end:
-                if end + 1 >= len(net_env.cooked_bw):
-                    real_bw = net_env.cooked_bw[int(end + 1) % len(net_env.cooked_bw)]
-                else:
-                    real_bw = net_env.cooked_bw[int(end + 1)]
-                duration = 1
+        if self.K <= 0 or net_env.video_chunk_counter != 0:
+            raise ValueError("Invalid initial SEQ state")
 
-            else:
-                if math.ceil(end) >= len(net_env.cooked_bw):
-                    real_bw = net_env.cooked_bw[math.ceil(end) % len(net_env.cooked_bw)]
-                else:
-                    real_bw = net_env.cooked_bw[math.ceil(end)]
-                duration = math.ceil(end) - end
+        self.capacity = self.get_capacity(net_env)
+        self.sizes = []
+        self.acc = []
+        self.options = []
 
-            if video_chunk_size - real_bw * 1000 * duration >= 0:
-                video_chunk_size = video_chunk_size - real_bw * 1000 * duration
-                end += duration
-            else:
-                end += video_chunk_size / (real_bw * 1000)
-                video_chunk_size = 0
-            if video_chunk_size == 0:
-                lag = end - encode_t - net_env.start + RTT
-                # latency = end + RTT - net_env.video_start_shoot - Length
-                break
+        for chunk_id in range(self.K):
+            sizes = []
+            acc = []
 
-        # # 模拟了一个服务器buffer
-        # l_e = net_env.last_end
-        # server_buff = net_env.server_bu
-        # while server_buff:
-        #     if max(l_e, server_buff[0][0]) + server_buff[0][1] * INFER_T <= end:
-        #         l_e = max(l_e, server_buff[0][0]) + server_buff[0][1] * INFER_T
-        #         server_buff.pop(0)
-        #     else:
-        #         break
-        #
-        # # 这里的latency计算的是总延迟，即从拍摄完成到服务器分析结束
-        # # 在线过程中，输入的upload delay不包含服务器处理时间
-        # latency += wait_t(server_buff) + FRAME[s] * INFER_T
+            for cfg_id in range(A_DIM):
+                video_chunk_size,video_chunk_acc,video_chunk_bit = net_env.seq_chunk_data[
+                    (self.seq_id,chunk_id,cfg_id)]
 
-        return lag
+                if not np.isfinite(video_chunk_size) or video_chunk_size < 0 or int(video_chunk_size) != video_chunk_size:
+                    raise ValueError(f"Invalid chunk size: {self.seq_id},{chunk_id},{cfg_id}")
+                if not 0 <= video_chunk_acc <= 1:
+                    raise ValueError(f"Invalid accuracy: {self.seq_id},{chunk_id},{cfg_id}")
 
+                sizes.append(int(video_chunk_size))
+                acc.append(float(video_chunk_acc))
+
+            self.sizes.append(sizes)
+            self.acc.append(acc)
+
+            # Remove dominated encoding configurations
+            options = []
+            for cfg_id in sorted(range(A_DIM),key=lambda a:(sizes[a],-acc[a],a)):
+                if not options or acc[cfg_id] > acc[options[-1]]:
+                    options.append(cfg_id)
+
+            self.options.append(options)
+
+        self.minimum = [0] * (self.K+1)
+        self.best_size = [0] * (self.K+1)
+
+        for j in reversed(range(self.K)):
+            self.minimum[j] = self.minimum[j+1]+self.sizes[j][self.options[j][0]]
+            self.best_size[j] = self.best_size[j+1]+self.sizes[j][self.options[j][-1]]
+
+        if self.capacity < self.minimum[0]:
+            raise ValueError(f"SEQ {self.seq_id}: insufficient network capacity")
+
+        self.frontiers = None
+        return self.capacity
+
+    def _build(self):
+        self.frontiers = [None] * self.K
+        suffix = [(0,0.0)]
+
+        for j in reversed(range(self.K)):
+            limit = self.capacity-(self.minimum[0]-self.minimum[j])
+            candidates = {}
+
+            for cfg_id in self.options[j]:
+                video_chunk_size = self.sizes[j][cfg_id]
+                video_chunk_acc = self.acc[j][cfg_id]
+
+                for cost,value in suffix:
+                    total_size = video_chunk_size+cost
+
+                    if total_size > limit:
+                        break
+
+                    total_acc = video_chunk_acc+value
+
+                    if total_size not in candidates or total_acc > candidates[total_size][0]:
+                        candidates[total_size] = (total_acc,cfg_id)
+
+            # Remove dominated DP states
+            suffix = []
+            actions = []
+
+            for total_size in sorted(candidates):
+                total_acc,cfg_id = candidates[total_size]
+
+                if not suffix or total_acc > suffix[-1][1]:
+                    suffix.append((total_size,total_acc))
+                    actions.append(cfg_id)
+
+            costs = np.asarray([size for size,_ in suffix],dtype=np.int64)
+            self.frontiers[j] = (costs,actions)
+
+    def solve(self,chunk_id,remaining):
+        j = chunk_id
+
+        if not 0 <= j < self.K:
+            raise ValueError("Invalid chunk index")
+
+        if remaining > self.capacity-(self.minimum[0]-self.minimum[j]):
+            raise ValueError("Invalid remaining capacity")
+
+        if remaining < self.minimum[j]:
+            raise ValueError(f"SEQ {self.seq_id}, CHUNK {j}: insufficient remaining capacity")
+
+        if remaining >= self.best_size[j]:
+            cfg_id = self.options[j][-1]
+        else:
+            if self.frontiers is None:
+                self._build()
+
+            costs,actions = self.frontiers[j]
+            idx = np.searchsorted(costs,remaining,side='right')-1
+            cfg_id = actions[idx]
+
+        f = self.acc[j][cfg_id]
+        return cfg_id,f
+
+    def solve_seq(self,net_env):
+        remaining = self.prepare(net_env)
+        cfg_ids = []
+        f = []
+
+        for chunk_id in range(self.K):
+            cfg_id,video_chunk_acc = self.solve(chunk_id,remaining)
+            cfg_ids.append(cfg_id)
+            f.append(video_chunk_acc)
+            remaining -= self.sizes[chunk_id][cfg_id]
+
+        return np.asarray(cfg_ids,dtype=np.int64),np.asarray(f)
+
+    def feasible(self,chunk_id,remaining):
+        return np.array([size+self.minimum[chunk_id+1]<=remaining
+                         for size in self.sizes[chunk_id]])
