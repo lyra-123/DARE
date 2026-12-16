@@ -86,19 +86,19 @@ class CPAFeatureExtractor:
             if name == 'model.0.prompt1':
                 hook = module.register_forward_hook(self._get_hook('layer1'))
                 self.hooks.append(hook)
-                print(f"✓ Registered hook: {name} -> layer1 (dim=8)")
+                print(f"✓ Registered hook: {name} -> layer1")
                 hook_registered = True
 
             elif name == 'model.0.prompt2':
                 hook = module.register_forward_hook(self._get_hook('layer2'))
                 self.hooks.append(hook)
-                print(f"✓ Registered hook: {name} -> layer2 (dim=16)")
+                print(f"✓ Registered hook: {name} -> layer2")
                 hook_registered = True
 
             elif name == 'model.0.prompt3':
                 hook = module.register_forward_hook(self._get_hook('layer3'))
                 self.hooks.append(hook)
-                print(f"✓ Registered hook: {name} -> layer3 (dim=32)")
+                print(f"✓ Registered hook: {name} -> layer3")
                 hook_registered = True
 
         if not hook_registered:
@@ -108,31 +108,23 @@ class CPAFeatureExtractor:
         return True
 
     def _get_hook(self, layer_name):
-        """创建hook函数"""
-
         def hook(module, input, output):
-            # 保存输出特征
             self.features[layer_name] = output.detach().cpu()
             # print(f"  [{layer_name}] Captured feature shape: {output.shape}")
 
         return hook
 
     def remove_hooks(self):
-        """移除所有hooks"""
         for hook in self.hooks:
             hook.remove()
         self.hooks = []
         print("\n✓ All hooks removed")
 
     def get_feature(self, layer_name):
-        """获取指定层的特征"""
         return self.features.get(layer_name, None)
 
 
-# ============ 数据集 ============
 class DegradationDataset(Dataset):
-    """退化图像数据集"""
-
     def __init__(self, image_dir, img_size=640, fps=10, chunk_seconds=2):
         self.image_dir = Path(image_dir)
         self.img_size = img_size
@@ -171,18 +163,19 @@ class DegradationDataset(Dataset):
         return img
 
     def __getitem__(self, idx):
-        img_path = self.images[idx * self.chunk_size]
-
-        img = cv2.imread(str(img_path))
-        if img is None:
-            raise ValueError(f"Cannot read image: {img_path}")
-
-        img = self.letterbox(img, (self.img_size, self.img_size))
-        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-
-        img = img.astype(np.float32) / 255.0
-        img = torch.from_numpy(img).permute(2, 0, 1)  # HWC -> CHW
-        return img
+        start = idx * self.chunk_size
+        images = []
+        for offset in [0, self.fps]:
+            img_path = self.images[start + offset]
+            img = cv2.imread(str(img_path))
+            if img is None:
+                raise ValueError(f"Cannot read image: {img_path}")
+            img = self.letterbox(img, (self.img_size, self.img_size))
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            img = img.astype(np.float32) / 255.0
+            img = torch.from_numpy(img).permute(2, 0, 1)
+            images.append(img)
+        return torch.stack(images, dim=0)
 
 
 def extract_features_from_layer(yolo_model, dataloader, layer_name='layer1', device='cuda'):
@@ -201,37 +194,44 @@ def extract_features_from_layer(yolo_model, dataloader, layer_name='layer1', dev
     with torch.no_grad():
         for batch_idx, images in enumerate(dataloader):
             images = images.to(device)
+            batch_size = images.shape[0]
+            images = images.reshape(-1, *images.shape[2:])
 
             try:
                 _ = model(images)
             except Exception as e:
                 print(f"\n⚠ Warning at batch {batch_idx}: {e}")
-                continue
+                raise
 
             features = extractor.get_feature(layer_name)
 
             if features is None:
-                print(f"\n⚠ Warning: No features at batch {batch_idx}")
-                continue
+                raise RuntimeError(f"No features at batch {batch_idx}")
 
             if len(features.shape) == 4:
                 features = torch.mean(features, dim=[2, 3])
             elif len(features.shape) == 3:
                 features = torch.mean(features, dim=2)
 
+            if features.shape != (batch_size * 2, 64):
+                raise ValueError(f"Unexpected feature shape: {features.shape}")
+
+            features = features.reshape(batch_size, 2, 64)
+            p1 = features[:, 0, :]
+            p2 = features[:, 1, :]
+            spatial_feat = (p1 + p2) / 2
+            temporal_feat = p2 - p1
+            features = torch.cat([spatial_feat, temporal_feat], dim=1)
+
             all_features.append(features.numpy())
             if (batch_idx + 1) % 10 == 0:
                 print(f"  Progress: {batch_idx + 1:3d}/{len(dataloader):3d} batches", end='\r')
 
     print(f"  Progress: {len(dataloader):3d}/{len(dataloader):3d} batches - Done!  ")
-
     extractor.remove_hooks()
-
     if not all_features:
         raise RuntimeError("No features were extracted!")
-
     all_features = np.concatenate(all_features, axis=0)
-
     print(f"  Extracted features shape: {all_features.shape}")
 
     return all_features
@@ -240,7 +240,6 @@ def main():
     model_path = '/home/ubuntu/lyra/MPC/bifpn_cpa+x/bifpn_cpa+x.pt'  # 修改为你的模型路径
     model = YOLO(model_path)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    # 数据配置
     img_size = 640
     batch_size = 8
     dataset_fps = [25, 20, 20, 25]
