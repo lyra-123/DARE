@@ -1,5 +1,3 @@
-# -*- coding: utf-8 -*-
-
 import os
 import pickle
 import numpy as np
@@ -13,7 +11,7 @@ SWITCH_K=3
 
 dtype=torch.cuda.FloatTensor if torch.cuda.is_available() else torch.FloatTensor
 
-TREE_PATH="decision_tree/model_data/2/tree_cluster.pkl"
+TREE_PATH="decision_tree/model_data/tree_cluster.pkl"
 MODEL_DIR="encoding_policy/model_data"
 
 def load_tree(tree_path):
@@ -34,7 +32,7 @@ def predict_cluster(tree,deg_feat):
     while not node["is_leaf"]:
         feature_id=node["feature_id"]
         threshold=node["threshold"]
-        node=node["left"] if deg_feat[feature_id]<=threshold else node["right"]
+        node=node["left"] if deg_feat[feature_id]<threshold else node["right"]
     return int(node["cluster_id"])
 
 def load_policy_models(model_dir,n_clusters):
@@ -55,12 +53,12 @@ class OnlineSwitcher:
         self.tree=tree
         self.models=models
         self.switch_k=switch_k
-        self.active_cluster=None
+        self.active_cluster=int(np.random.choice(list(self.models.keys())))
         self.candidate_cluster=None
         self.candidate_count=0
 
     def reset(self):
-        self.active_cluster=None
+        self.active_cluster=int(np.random.choice(list(self.models.keys())))
         self.candidate_cluster=None
         self.candidate_count=0
 
@@ -69,12 +67,6 @@ class OnlineSwitcher:
 
         if predicted_cluster not in self.models:
             raise KeyError(f"cluster {predicted_cluster} 没有对应的决策模型")
-
-        if self.active_cluster is None:
-            self.active_cluster=predicted_cluster
-            self.candidate_cluster=None
-            self.candidate_count=0
-            return self.active_cluster,predicted_cluster,False
 
         if predicted_cluster==self.active_cluster:
             self.candidate_cluster=None
@@ -116,13 +108,6 @@ def online_evaluation(tree,models,net_env,merged_deg_map,video_encoding_time,swi
         if len(deg_feat)!=128:
             raise ValueError(f"{key}: 退化特征应为128维，当前为{len(deg_feat)}维")
 
-        active_cluster,predicted_cluster,switched=switcher.update(deg_feat)
-
-        if switched:
-            state.zero_()
-            p1_state.zero_()
-            diff_state.zero_()
-
         p1_feat=deg_feat[:C]
         diff_feat=deg_feat[C:]
 
@@ -146,7 +131,7 @@ def online_evaluation(tree,models,net_env,merged_deg_map,video_encoding_time,swi
         knob=qp*25+s*5+r
         encot_t=video_encoding_time[knob]
 
-        bw,latency,buffer_size,size,_,_,end_of_video=net_env.get_video_chunk(qp,s,r,encot_t)
+        bw,latency,buffer_size,size,_,end_of_video=net_env.get_video_chunk(qp,s,r,encot_t)
 
         state=torch.roll(state,-1,dims=1)
         state[0,-1]=bw
@@ -154,8 +139,15 @@ def online_evaluation(tree,models,net_env,merged_deg_map,video_encoding_time,swi
         state[2,-1]=s
         state[3,-1]=r
 
+        active_cluster,predicted_cluster,switched=switcher.update(deg_feat)
+
+        if switched:
+            state.zero_()
+            p1_state.zero_()
+            diff_state.zero_()
+
         if end_of_video:
-            return np.mean(net_env.F1),np.mean(net_env.lag),np.mean(net_env.Reward)
+            return np.mean(net_env.F1),np.mean(net_env.lag)
 
 def load_online_system(tree_path=TREE_PATH,model_dir=MODEL_DIR):
     tree,n_clusters=load_tree(tree_path)
