@@ -1,6 +1,9 @@
+import torch
+import torch.nn as nn
+
 class ImitationNet(nn.Module):
     def __init__(self,
-                 C=8, k=8,
+                 C=64, k=8,
                  d_model=128, n_heads=4, n_layers=2,
                  dropout=0.1,
                  n_qp=5, n_skip=5, n_re=5):
