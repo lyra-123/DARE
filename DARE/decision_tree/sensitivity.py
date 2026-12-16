@@ -44,8 +44,8 @@ def main():
     args=parser.parse_args()
 
     data=load_h5_dataset(args.h5_path)
-    f1_grid=reshape_f1_to_grid(data,args.n_qp,args.n_skip,args.n_re)
-    df=calc_sensitivity(f1_grid)
+    f1_grid,seq_ids=reshape_f1_to_grid(data,args.n_qp,args.n_skip,args.n_re)
+    df=calc_sensitivity(f1_grid,seq_ids)
 
     out_dir=os.path.dirname(args.out_csv)
     if out_dir:
