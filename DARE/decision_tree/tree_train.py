@@ -25,6 +25,7 @@ FEATURE_H5={
 DATASET_NAMES=["DETRAC","DSEC","LMOT","D²-City"]
 SAVE_DIR="results/labels_to_cluster/2"
 DELTA=0.003
+TRAIN_NUM={"DETRAC":10,"DSEC":5,"LMOT":6,"D²-City":40}
 
 def load_sensitivity(csv_dict,dataset_names):
     sensitivity_dict={}
@@ -50,18 +51,10 @@ def load_features(feature_h5_dict,dataset_names):
             for vid in sorted(f.keys(),key=lambda x:int(x)):
                 feats=f[vid]["features"][:]
                 for chunk_idx,feat in enumerate(feats):
-                    if feat.ndim==4:
-                        p1_vec=feat[0].mean(axis=(-1,-2))
-                        diff_vec=feat[2].mean(axis=(-1,-2))
-                    elif feat.ndim==1 and feat.shape[0]==128:
-                        p1_vec=feat[:64]
-                        diff_vec=feat[64:]
-                    else:
+                    if feat.ndim!=1 or feat.shape[0]!=128:
                         raise ValueError(f"{ds_name} video={vid} chunk={chunk_idx}: 无法识别特征形状 {feat.shape}")
-                    p1_vec=np.asarray(p1_vec,dtype=np.float32).reshape(-1)
-                    diff_vec=np.asarray(diff_vec,dtype=np.float32).reshape(-1)
-                    if len(p1_vec)!=64 or len(diff_vec)!=64:
-                        raise ValueError(f"{ds_name} video={vid} chunk={chunk_idx}: p1和diff应分别为64维")
+                    p1_vec=np.asarray(feat[:64],dtype=np.float32)
+                    diff_vec=np.asarray(feat[64:],dtype=np.float32)
                     ds_feats[(int(vid),int(chunk_idx))]=(p1_vec,diff_vec)
         feat_dict[ds_name]=ds_feats
         print(f"{ds_name}: {len(ds_feats)} chunks")
@@ -75,10 +68,13 @@ def build_session_samples(sensitivity_dict,feat_dict,dataset_names):
         groups=defaultdict(list)
         for (video_id,chunk_idx),(p1_vec,diff_vec) in feat_dict[ds_name].items():
             groups[int(video_id)].append((int(chunk_idx),p1_vec,diff_vec))
-        for video_id,chunks in sorted(groups.items()):
+        train_ids=sorted(groups.keys())[:TRAIN_NUM[ds_name]]
+        if len(train_ids)!=TRAIN_NUM[ds_name]:
+            raise ValueError(f"{ds_name}: numbers adequate")
+        for video_id in train_ids:
             if video_id not in sensitivity_dict[ds_name]:
-                continue
-            chunks=sorted(chunks,key=lambda x:x[0])
+                raise ValueError(f"{ds_name}: SEQ {video_id} no data")
+            chunks=sorted(groups[video_id],key=lambda x:x[0])
             p1=np.mean(np.array([x[1] for x in chunks],dtype=np.float32),axis=0)
             diff=np.mean(np.array([x[2] for x in chunks],dtype=np.float32),axis=0)
             X.append(np.concatenate([p1,diff],axis=0))
@@ -87,7 +83,7 @@ def build_session_samples(sensitivity_dict,feat_dict,dataset_names):
     X=np.asarray(X,dtype=np.float32)
     R=np.asarray(R,dtype=np.float32)
     if len(X)==0:
-        raise ValueError("没有成功对齐 sensitivity 和 degradation feature")
+        raise ValueError("not the same sensitivity and degradation feature")
     print(f"session samples: {len(X)}, feature dim: {X.shape[1]}")
     return X,R,meta
 
@@ -110,8 +106,8 @@ def find_best_split(X,R,indices):
 
         thresholds=(unique_values[:-1]+unique_values[1:])/2.0
         for threshold in thresholds:
-            left_mask=values<=threshold
-            right_mask=values>threshold
+            left_mask=values<threshold
+            right_mask=values>=threshold
             left_indices=indices[left_mask]
             right_indices=indices[right_mask]
 
@@ -158,7 +154,7 @@ def assign_leaf_ids(node,next_id=0):
 def predict_one(tree,x):
     node=tree
     while not node["is_leaf"]:
-        if x[node["feature_id"]]<=node["threshold"]:
+        if x[node["feature_id"]]<node["threshold"]:
             node=node["left"]
         else:
             node=node["right"]
